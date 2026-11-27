@@ -25,6 +25,8 @@ const GRAPHITE = '#2a2f25';
 const LIME = '#d3f36b';
 
 function Round({ size, radius = 0.006, children, shadow }: { size: [number, number, number]; radius?: number; children: React.ReactNode; shadow?: boolean }) {
+  // Depend on the numbers, not the array: callers pass a fresh array every render, which
+  // used to rebuild (and leak) the geometry 30 times a second and made the arm hitch.
   const [sx, sy, sz] = size;
   const geo = useMemo(() => new RoundedBoxGeometry(sx, sy, sz, 4, radius), [sx, sy, sz, radius]);
   useEffect(() => () => geo.dispose(), [geo]);

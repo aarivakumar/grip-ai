@@ -28,8 +28,9 @@ export function tipPosition(j: Joints): [number, number, number] {
  * Wrist spin and gripper are left alone.
  */
 export function solveTip(p: [number, number, number], current: Joints): Joints {
-  const pan = Math.atan2(-p[2], p[0]);
   const r = Math.hypot(p[0], p[2]);
+  // Right above the base the angle is undefined and flickers: keep the current pan there.
+  const pan = r < 0.02 ? current[0] * D : Math.atan2(-p[2], p[0]);
   const a3 = (current[1] + 90 + current[2] + current[3]) * D; // hand pitch to keep
   // Wrist joint = tip minus the hand, in the arm's vertical plane (r, y).
   const wr = r - HAND * Math.sin(a3);

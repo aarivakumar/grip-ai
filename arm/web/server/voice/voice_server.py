@@ -8,6 +8,7 @@ Uses Kokoro (open-source neural TTS, Apache-2.0) through kokoro-onnx. Nothing is
 POST /api/voice  {"text": "...", "voice": "af_heart"}  ->  audio/wav
 GET  /api/voice/health                                ->  {"ok": true, "voices": [...]}
 """
+import hashlib
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import onnxruntime as rt
 import soundfile as sf
 from kokoro_onnx import Kokoro
 
@@ -31,7 +33,19 @@ VOICES = {
 }
 DEFAULT_VOICE = "af_heart"
 
-kokoro = Kokoro(os.path.join(HERE, "kokoro-v1.0.onnx"), os.path.join(HERE, "voices-v1.0.bin"))
+# About 8 threads is fastest on a laptop CPU (more than that makes it slower, not faster).
+_opts = rt.SessionOptions()
+_opts.intra_op_num_threads = int(os.environ.get("GRIP_VOICE_THREADS", min(8, os.cpu_count() or 4)))
+_opts.graph_optimization_level = rt.GraphOptimizationLevel.ORT_ENABLE_ALL
+kokoro = Kokoro.from_session(
+    rt.InferenceSession(os.path.join(HERE, "kokoro-v1.0.onnx"), _opts, providers=["CPUExecutionProvider"]),
+    os.path.join(HERE, "voices-v1.0.bin"),
+)
+
+# Every sentence made is kept on disk, so lesson videos play instantly after the first time.
+# Only fixed lesson narration is kept, never what kids say to Ms. Nova (see "cache" below).
+CACHE = os.path.join(HERE, ".cache")
+os.makedirs(CACHE, exist_ok=True)
 lock = threading.Lock()  # one synthesis at a time keeps the laptop responsive
 
 # Words the voice would otherwise read oddly.
@@ -39,7 +53,8 @@ SAY = [
     (re.compile(r"\bMs\.\s*", re.I), "Miz "),
     (re.compile(r"\bSO-ARM\s*101\b", re.I), "S O arm one oh one"),
     (re.compile(r"\bGRIP\b"), "Grip"),
-    (re.compile(r"\bAI\b"), "A I"),
+    # "AI" is left alone: Kokoro already says "ay-eye" (spelling it "A I" made it say "uh eye").
+    (re.compile(r"\bA\.I\.", re.I), "AI"),
     (re.compile(r"(\d+)\s*°"), r"\1 degrees"),
     (re.compile(r"(\d+)\s*%"), r"\1 percent"),
     (re.compile(r"[*_#`>~]|[\U0001F000-\U0001FAFF☀-➿️]"), ""),  # markdown and emoji
@@ -84,11 +99,21 @@ class Handler(BaseHTTPRequestHandler):
             voice = data.get("voice") if data.get("voice") in VOICES else DEFAULT_VOICE
             if not text:
                 return self._json(400, {"error": "no text"})
-            with lock:
-                samples, rate = kokoro.create(text, voice=voice, speed=1.0, lang=VOICES[voice][1])
-            buf = io.BytesIO()
-            sf.write(buf, samples, rate, format="WAV", subtype="PCM_16")
-            wav = buf.getvalue()
+            keep = bool(data.get("cache"))
+            path = os.path.join(CACHE, hashlib.sha256(f"{voice}|{text}".encode()).hexdigest() + ".wav")
+            if keep and os.path.exists(path):
+                with open(path, "rb") as f:
+                    wav = f.read()
+            else:
+                with lock:
+                    samples, rate = kokoro.create(text, voice=voice, speed=1.0, lang=VOICES[voice][1])
+                buf = io.BytesIO()
+                sf.write(buf, samples, rate, format="WAV", subtype="PCM_16")
+                wav = buf.getvalue()
+                if keep:
+                    with open(path + ".tmp", "wb") as f:
+                        f.write(wav)
+                    os.replace(path + ".tmp", path)
             self.send_response(200)
             self.send_header("content-type", "audio/wav")
             self.send_header("content-length", str(len(wav)))

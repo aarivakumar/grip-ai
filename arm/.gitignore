@@ -9,4 +9,5 @@ tools/wrist_limits.json
 web/server/voice/.venv/
 web/server/voice/*.onnx
 web/server/voice/*.bin
+web/server/voice/.cache/
 web/studio/build/

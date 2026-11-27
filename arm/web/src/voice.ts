@@ -52,6 +52,25 @@ function bestBrowserVoice(): SpeechSynthesisVoice | undefined {
 
 type Item = { text: string; audio: Promise<Blob | null> };
 
+/**
+ * Split text into sentences so the first one starts playing quickly (and long text never
+ * gets cut off by the browser voice). "Ms. Nova" and "e.g." don't count as sentence ends.
+ */
+export function sentences(text: string): string[] {
+  return text
+    .split(/(?<!\b(?:Ms|Mr|Mrs|Dr|St|vs|e\.g|i\.e)\.)(?<=[.!?…])\s+/i)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+/** Make browser voices say "AI" as "ay-eye" too. */
+function forBrowser(text: string) {
+  return text.replace(/\bAI\b/g, 'A.I.');
+}
+
+/** Audio made ahead of time (e.g. the next scene of a video), so it plays with no wait. */
+const ready = new Map<string, Promise<Blob | null>>();
+
 export class VoicePlayer {
   private queue: Item[] = [];
   private playing = false;
@@ -59,31 +78,57 @@ export class VoicePlayer {
   private generation = 0;
   /** Chosen voice; null = whatever was last picked in the call (saved in this browser). */
   voice: string | null = null;
+  /** Let the voice server keep this audio on disk (only for fixed lesson text, never chat). */
+  cache = false;
 
   constructor(private onSpeakingChange: (speaking: boolean) => void = () => {}) {}
 
-  /** Add a sentence to say. Its audio starts being made right away. */
+  /** Add text to say. It is split into sentences and their audio starts being made right away. */
   say(text: string) {
-    const clean = text.trim();
-    if (!clean) return;
-    this.queue.push({ text: clean, audio: this.make(clean) });
+    const parts = sentences(text);
+    if (!parts.length) return;
+    for (const t of parts) this.queue.push({ text: t, audio: this.audioFor(t) });
     if (!this.playing) void this.run();
+  }
+
+  /** Start making the audio for text that will be said soon, so it plays instantly. */
+  prefetch(text: string) {
+    for (const t of sentences(text)) {
+      const key = this.key(t);
+      if (!ready.has(key)) ready.set(key, this.make(t));
+    }
+    // Keep the cache small.
+    while (ready.size > 150) ready.delete(ready.keys().next().value!);
+  }
+
+  private key(text: string) {
+    return `${this.voice ?? savedVoice() ?? ''}|${text}`;
+  }
+
+  private audioFor(text: string) {
+    const key = this.key(text);
+    const pre = ready.get(key);
+    if (pre) {
+      ready.delete(key);
+      return pre;
+    }
+    return this.make(text);
   }
 
   /** Say something and call `onEnd` when it has been spoken (used by the story videos). */
   sayThen(text: string, onEnd: () => void) {
     this.say(text);
     const gen = this.generation;
-    const check = () => {
-      if (gen !== this.generation) return;
-      if (!this.playing && !this.queue.length) onEnd();
-      else setTimeout(check, 150);
-    };
-    setTimeout(check, 150);
+    // Called the instant the last sentence ends (no polling, so no gap before what's next).
+    if (!this.playing) onEnd();
+    else this.onIdle.push(() => gen === this.generation && onEnd());
   }
+
+  private onIdle: (() => void)[] = [];
 
   stop() {
     this.generation++;
+    this.onIdle = [];
     this.queue = [];
     this.current?.pause();
     this.current = null;
@@ -105,6 +150,7 @@ export class VoicePlayer {
     if (this.playing !== p) {
       this.playing = p;
       this.onSpeakingChange(p);
+      if (!p) for (const f of this.onIdle.splice(0)) f();
     }
   }
 
@@ -114,7 +160,7 @@ export class VoicePlayer {
       const r = await fetch('/api/voice', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text, voice: this.voice ?? savedVoice() ?? undefined }),
+        body: JSON.stringify({ text, voice: this.voice ?? savedVoice() ?? undefined, cache: this.cache }),
       });
       return r.ok ? await r.blob() : null;
     } catch {
@@ -157,7 +203,7 @@ export class VoicePlayer {
     return new Promise<void>((resolve) => {
       const synth = window.speechSynthesis;
       if (!synth || gen !== this.generation) return resolve();
-      const u = new SpeechSynthesisUtterance(text);
+      const u = new SpeechSynthesisUtterance(forBrowser(text));
       const v = bestBrowserVoice();
       if (v) u.voice = v;
       u.rate = 0.98;

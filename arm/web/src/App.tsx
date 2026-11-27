@@ -233,9 +233,14 @@ export default function App() {
             </div>
           )}
         </div>
-        <button className="stop" onClick={stop} aria-keyshortcuts="Escape" title="Stop everything (Esc)">
-          ✋ STOP
-        </button>
+        <div className="stop-wrap">
+          <button className="stop" onClick={stop} aria-keyshortcuts="Escape" title="Stop everything (Esc)">
+            ✋ STOP
+          </button>
+          <a className="privacy-link" href="privacy.html" target="_blank" rel="noreferrer">
+            Privacy policy
+          </a>
+        </div>
       </header>
 
       {mission && (

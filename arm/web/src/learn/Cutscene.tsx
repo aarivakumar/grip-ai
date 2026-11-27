@@ -29,6 +29,7 @@ const VOICE_KEY = 'grip.learn.voice';
 
 // The narrator uses Ms. Nova's natural voice (falls back to the browser's best voice).
 const narrator = new VoicePlayer();
+narrator.cache = true;
 
 function speak(text: string, onEnd: () => void): boolean {
   narrator.stop();
@@ -78,8 +79,15 @@ export function Cutscene({
   const scene = scenes[i];
   const last = i === scenes.length - 1;
 
-  const extra = [level !== 'explorer' && scene.deeper, level === 'engineer' && scene.engineer].filter(Boolean) as string[];
+  const extrasFor = (sc: Scene) =>
+    [level !== 'explorer' && sc.deeper, level === 'engineer' && sc.engineer].filter(Boolean) as string[];
+  const extra = extrasFor(scene);
   const fullText = [scene.caption, ...extra].join(' ');
+  // Everything still to come, in order, so it can be made ahead of time.
+  const upcoming = scenes
+    .slice(i + 1)
+    .map((sc) => [sc.caption, ...extrasFor(sc)].join(' '))
+    .join('\n');
   const duration = scene.ms ?? Math.max(5500, fullText.length * 65);
 
   const go = useCallback(
@@ -105,13 +113,24 @@ export function Cutscene({
     else spokeFor.current = -1;
   };
 
+  const advanceNow = useRef(() => {});
+  advanceNow.current = () => {
+    if (playing && voice && !last) go(i + 1);
+  };
+
   // Narrate the scene once when it starts playing.
   useEffect(() => {
     if (!playing || !voice || spokeFor.current === i) return;
     spokeFor.current = i;
     voiceDone.current = false;
-    if (!speak(fullText, () => (voiceDone.current = true))) voiceDone.current = true;
-  }, [i, playing, voice, fullText]);
+    const onEnd = () => {
+      voiceDone.current = true;
+      advanceNow.current(); // go straight to the next scene, no waiting for the clock
+    };
+    if (!speak(fullText, onEnd)) voiceDone.current = true;
+    // Get the rest of the video's voice ready now, so each scene starts the moment it appears.
+    for (const t of upcoming.split('\n')) if (t) narrator.prefetch(t);
+  }, [i, playing, voice, fullText, upcoming]);
 
   // Clock: advance when the time is up (and the voice has finished).
   useEffect(() => {
@@ -121,9 +140,10 @@ export function Cutscene({
     const t = setInterval(() => {
       const e = performance.now() - start;
       setElapsed(e);
-      // Wait for the voice to finish, but never forever (some computers have no voices).
-      const voiceOk = !voice || voiceDone.current || e > duration * 2 + 4000;
-      if (e >= duration && voiceOk && !last) go(i + 1);
+      // With the voice on, move on as soon as Ms. Nova finishes (no silent gap), but never
+      // wait forever (some computers have no voices). With it off, use the scene's timer.
+      const advance = voice ? voiceDone.current || e > duration * 2 + 4000 : e >= duration;
+      if (advance && !last) go(i + 1);
     }, 100);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
